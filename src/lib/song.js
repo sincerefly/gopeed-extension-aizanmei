@@ -3,8 +3,6 @@ import { byteSize, httpUrl, request, safeName } from './base.js';
 
 const ORIGIN = 'https://www.zanmei.ai';
 
-export class UnavailableSongError extends Error {}
-
 export function siteUrl(value, base = ORIGIN) {
   const url = httpUrl(value, base);
   return url?.hostname === 'www.zanmei.ai' && !url.port ? url : null;
@@ -61,8 +59,8 @@ export async function resolveSong(item, settings, fetcher) {
       ua: settings.ua, cookie: settings.cookie, json: true,
     }, fetcher);
     selected = chooseQuality(meta, settings.quality);
-    // Respect explicit download restrictions; don't turn denial into a download.
-    if (meta?.ok === false) throw new UnavailableSongError('该歌曲没有可用的下载地址，请确认网站下载权限或 Cookie');
+    // Preserve the original public-preview fallback when download metadata is unavailable.
+    if (meta?.ok === false) selected = { url: previewUrl(id), quality: 'songlow' };
     if (!selected) throw new Error('歌曲下载信息缺少有效地址，请确认网站接口是否变化');
     if (typeof meta.song === 'string' && meta.song.trim()) name = meta.song;
   } else if (settings.cookie) {

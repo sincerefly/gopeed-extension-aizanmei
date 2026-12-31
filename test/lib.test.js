@@ -51,9 +51,13 @@ test('high unavailable falls back to supplied low URL, invalid sizes omitted', (
   assert.equal(safeName('../a:b'), '.._a_b');
 });
 
-test('download denied by website is surfaced instead of silently falling back', async () => {
-  await assert.rejects(resolve(page, { cookie: 'session=test' }, async url =>
-    url.includes('/ajax/') ? json({ ok: false }) : html(song)), /没有可用的下载地址/);
+test('unavailable download metadata falls back to the public preview for a single song', async () => {
+  const result = await resolve(page, { cookie: 'session=test', quality: 'songhigh' }, async url =>
+    url.includes('/ajax/') ? json({ ok: false }) : html(song));
+  assert.equal(result.files[0].name, '示例歌曲.mp3');
+  assert.equal(result.files[0].req.url, 'https://play.izanm.org/song/p/123.mp3');
+  assert.equal(result.files[0].req.labels.quality, 'songlow');
+  assert.equal(result.files[0].size, undefined);
 });
 
 test('album and playlist: skip decorative rows, deduplicate and stable filenames', async () => {
@@ -93,11 +97,22 @@ test('rejects invalid host, empty album, HTTP and invalid JSON errors', async ()
     ? { ok: true, json: async () => { throw Error('invalid'); } } : html(song)), /无效的 JSON/);
 });
 
-test('authorized album skips explicitly unavailable tracks and reports count', async () => {
-  const warnings = [];
+test('albums and playlists retain songs with unavailable download metadata by using public previews', async () => {
+  for (const kind of ['album', 'box']) {
+    const result = await resolve(`https://www.zanmei.ai/${kind}/1.html`, { cookie: 'session=test', quality: 'songhigh' },
+      async url => url.includes('/ajax/') ? json(url.endsWith('abc123') ? { ok: false } : meta) : html(album));
+    assert.equal(result.files.length, 2);
+    assert.equal(result.files[0].req.url, 'https://play.izanm.org/song/p/123.mp3');
+    assert.equal(result.files[0].req.labels.quality, 'songlow');
+    assert.equal(result.files[1].req.url, 'https://media.example/high.mp3');
+    assert.equal(result.files[1].req.labels.quality, 'songhigh');
+  }
+});
+
+test('an album with no available download metadata retains all public previews', async () => {
   const result = await resolve('https://www.zanmei.ai/album/1.html', { cookie: 'session=test' },
-    async url => url.includes('/ajax/') ? json(url.endsWith('abc123') ? { ok: false } : meta) : html(album),
-    message => warnings.push(message));
-  assert.equal(result.files.length, 1);
-  assert.match(warnings[0], /跳过 1 首/);
+    async url => url.includes('/ajax/') ? json({ ok: false }) : html(album));
+  assert.equal(result.files.length, 2);
+  assert.deepEqual(result.files.map(file => file.req.labels.quality), ['songlow', 'songlow']);
+  assert.deepEqual(result.files.map(file => file.name), ['同名.mp3', '同名 (2).mp3']);
 });

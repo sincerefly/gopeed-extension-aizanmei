@@ -1,9 +1,9 @@
 import { request, uniqueNames } from './base.js';
-import { siteUrl, songId, resolveSong, UnavailableSongError } from './song.js';
+import { siteUrl, songId, resolveSong } from './song.js';
 import { parseAlbum } from './album.js';
 import { parseVideo } from './video.js';
 
-export async function resolve(input, rawSettings = {}, fetcher = fetch, warn = () => {}) {
+export async function resolve(input, rawSettings = {}, fetcher = fetch) {
   const url = siteUrl(input);
   const kind = url && /^\/(song|album|box|video)\//i.exec(url.pathname)?.[1]?.toLowerCase();
   if (!kind) throw new Error('不支持的爱赞美链接');
@@ -22,16 +22,6 @@ export async function resolve(input, rawSettings = {}, fetcher = fetch, warn = (
   const { name, items } = parseAlbum(html, url.href);
   // Stay sequential to avoid rate-limit spikes on large playlists.
   const files = [];
-  let skipped = 0;
-  for (const item of items) {
-    try {
-      files.push(await resolveSong(item, settings, fetcher));
-    } catch (error) {
-      if (!(error instanceof UnavailableSongError)) throw error;
-      skipped++;
-    }
-  }
-  if (!files.length) throw new Error('该列表没有可用的下载地址，请确认网站下载权限或 Cookie');
-  if (skipped) warn(`已跳过 ${skipped} 首网站明确不提供下载的歌曲`);
+  for (const item of items) files.push(await resolveSong(item, settings, fetcher));
   return { name, files: uniqueNames(files) };
 }
