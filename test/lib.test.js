@@ -1,99 +1,103 @@
-// test/calculator.test.js
-import { expect } from 'chai';
-import * as libbase from '../src/lib/base.js';
-import * as libsong from '../src/lib/song.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve } from '../src/lib/resolve.js';
+import { byteSize, safeName } from '../src/lib/base.js';
+import { chooseQuality } from '../src/lib/song.js';
 
-// 运行测试用例前先修改为自己的 Cookie
-const cookie = "PHPSESSID=xxx; azm-user[id]=xxx; azm-user[name]=xxx; azm-user[hash]=xxx"
+const page = 'https://www.zanmei.ai/song/123.html';
+const song = '<title>示例歌曲 - 爱赞美</title><a id="btn_play" rel="abc123"></a>';
+const album = '<title>示例专辑 - 爱赞美</title><div class="songs mt5"><table><tr><th>歌曲</th></tr>' +
+  '<tr><td class="name"><a href="/song/123.html">同名</a></td><td class="chk"><input value="abc123"></td></tr>' +
+  '<tr><td class="name"><a href="/song/124.html">同名</a></td><td class="btn"><a class="btn_play" rel="xyz124"></a></td></tr>' +
+  '<tr><td class="name"><a href="/song/123.html">重复</a></td></tr>' +
+  '<tr><td class="name"><a href="https://other.example/song/999.html">外链</a></td></tr></table></div>';
+const meta = { ok: true, song: '示例歌曲',
+  play: { url: 'https://media.example/low.mp3', length: '1.5 MB' },
+  down: { status: true, url: 'https://media.example/high.mp3', length: '2 MiB' },
+};
+const html = value => ({ ok: true, text: async () => value });
+const json = value => ({ ok: true, json: async () => value });
 
-// 以下无需修改
-const songWebUrl = "https://www.zanmei.ai/song/52195.html";
-const songRel = "65f0090e3c3f0b45810b53d3"
-const songName = "如果"
-const songWebPath = "/song/52195.html";
-const songPlayUrl = "https://play.izanm.org/song/p/52195.mp3"
+test('anonymous song: one page request, public preview, safe title', async () => {
+  let calls = 0;
+  const result = await resolve(page + '?x=1', {}, async () => { calls++; return html(song); });
+  assert.equal(calls, 1);
+  assert.equal(result.files[0].name, '示例歌曲.mp3');
+  assert.equal(result.files[0].req.labels.quality, 'songlow');
+});
 
-const song2Rel = "5162d1f07d4c50078848a510"
-const song2Name = "脚步"
-const song2LowUrl = "https://down.zanmei.ai/songlow/5162d1f07d4c50078848a510/4f6fd8967f01ef94.mp3"
-const song2HighUrl = "https://down.zanmei.ai/songhigh/5162d1f07d4c50078848a510/f634948e364de292.mp3"
-
-const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.149 Safari/537"
-
-describe('Song', function() {
-  // 转换播放地址
-  describe('generate paly url', function() {
-    it('should return play url when web url', function() {
-        const result = libsong.songWebUrlToPlayUrl(songWebUrl);
-        expect(result).to.equal(songPlayUrl);
-    });
-    it('should return play url when web path', function() {
-      const result =  libsong.songWebUrlToPlayUrl(songWebPath);
-      expect(result).to.equal(songPlayUrl);
-    });
+test('authorized quality and estimated size, cookie stays on fixed metadata origin', async () => {
+  const requests = [];
+  const result = await resolve(page, { cookie: 'session=test', quality: 'songhigh' }, async (url, options) => {
+    requests.push([url, options]);
+    return url.includes('/ajax/') ? json(meta) : html(song);
   });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0][1].headers.Cookie, undefined);
+  assert.equal(requests[1][1].headers.Cookie, 'session=test');
+  assert.equal(requests[1][1].redirect, 'error');
+  assert.equal(requests[1][0], 'https://www.zanmei.ai/ajax/down/abc123');
+  assert.equal(result.files[0].size, 2097152);
+  assert.equal(result.files[0].req.url, 'https://media.example/high.mp3');
+  assert.equal(result.files[0].req.extra, undefined);
+});
 
-  // 获取网页内容
-  let songWebHtml = ""
-  describe('fetch web html content', function() {
-    it('should return web html content', async function() {
-        var settings = {"ua": ua}
-        const result = await libbase.FetchWebHtml(songWebUrl, settings);
-        expect(result).to.have.lengthOf.above(0);
-        songWebHtml = result;
+test('high unavailable falls back to supplied low URL, invalid sizes omitted', () => {
+  const selected = chooseQuality({ ...meta, down: { status: false } }, 'songhigh');
+  assert.equal(selected.quality, 'songlow');
+  assert.equal(selected.size, 1500000);
+  assert.equal(byteSize('0 B'), undefined);
+  assert.equal(byteSize('720p'), undefined);
+  assert.equal(safeName('../a:b'), '.._a_b');
+});
+
+test('download denied by website is surfaced instead of silently falling back', async () => {
+  await assert.rejects(resolve(page, { cookie: 'session=test' }, async url =>
+    url.includes('/ajax/') ? json({ ok: false }) : html(song)), /没有可用的下载地址/);
+});
+
+test('album and playlist: skip decorative rows, deduplicate and stable filenames', async () => {
+  for (const kind of ['album', 'box']) {
+    let requests = 0;
+    const result = await resolve(`https://www.zanmei.ai/${kind}/1.html`, {}, async () => {
+      requests++; return html(album);
     });
-  });
+    assert.equal(requests, 1);
+    assert.equal(result.name, '示例专辑');
+    assert.deepEqual(result.files.map(f => f.name), ['同名.mp3', '同名 (2).mp3']);
+  }
+});
 
-  // 解析歌曲名称
-  describe('parser song name', function() {
-    it('should return song name', async function() {
-        const result = libsong.parserSongName(songWebHtml);
-        expect(result).to.equal(songName);
-    });
-  });
+test('authorized album uses row references without re-fetching track pages', async () => {
+  const urls = [];
+  const result = await resolve('https://www.zanmei.ai/album/1.html', { cookie: 'session=test' },
+    async url => { urls.push(url); return url.includes('/ajax/') ? json(meta) : html(album); });
+  assert.equal(result.files.length, 2);
+  assert.deepEqual(urls.map(u => new URL(u).pathname), ['/album/1.html', '/ajax/down/abc123', '/ajax/down/xyz124']);
+});
 
-  // 解析歌曲id
-  describe('parser song rel', function() {
-    it('should return song rel', function() {
-        const result = libsong.parserSongRel(songWebHtml);
-        expect(result).to.equal(songRel);
-    });
-  });
+test('video picks highest resolution; handles relative links, missing size and empty source', async () => {
+  const fetcher = async () => html('<title>示例视频 - 爱赞美</title><video id="plyrplayer">' +
+    '<source src="//media.example/low.mp4"><source src="/high%20video.mp4" size="1080"></video>');
+  const result = await resolve('https://www.zanmei.ai/video/1.html', {}, fetcher);
+  assert.equal(result.files[0].name, 'high video.mp4');
+  assert.equal(result.files[0].size, undefined);
+  await assert.rejects(resolve('https://www.zanmei.ai/video/1.html', {}, async () => html('<video/>')), /未找到/);
+});
 
-  // 获取网页内容
-  let songDownMetaJson = {}
-  describe('fetch down meta json', function() {
+test('rejects invalid host, empty album, HTTP and invalid JSON errors', async () => {
+  await assert.rejects(resolve('https://evil.example/song/1.html', {}, () => assert.fail()), /不支持/);
+  await assert.rejects(resolve('https://www.zanmei.ai/album/1.html', {}, async () => html('')), /未找到/);
+  await assert.rejects(resolve(page, {}, async () => ({ ok: false, status: 503 })), /503/);
+  await assert.rejects(resolve(page, { cookie: 'session=test' }, async url => url.includes('/ajax/')
+    ? { ok: true, json: async () => { throw Error('invalid'); } } : html(song)), /无效的 JSON/);
+});
 
-    // 获取 Meta 内容
-    it('should return down meta json', async function() {
-        var settings = {"ua": ua, "cookie": cookie}
-        let result = await libsong.FetchSongDownMetaJson(songRel, settings);
-        expect(result["ok"]).equal(false);
-        // console.log(JSON.stringify(result));
-        // {"ok":false,"msg":"非常抱歉，本专辑歌曲仅提供低音质试听，不提供下载！"}
-
-        result = await libsong.FetchSongDownMetaJson(song2Rel, settings);
-        expect(result["ok"]).equal(true);
-        expect(result["song"]).equal(song2Name);
-        expect(result["play"]["url"]).equal(song2LowUrl);
-        expect(result["down"]["status"]).equal(true);
-        expect(result["down"]["url"]).equal(song2HighUrl);
-        // console.log(JSON.stringify(result));
-        // {"ok":true,"msg":"","song":"脚步","album":"脚步","artist":"盛晓玫","play":{"rate":64,"length":"0 B","url":"https://down.zanmei.ai/songlow/5162d1f07d4c50078848a510/4f6fd8967f01ef94.mp3"},"down":{"status":true,"checked":"checked=\"checked\"","length":"0 B","url":"https://down.zanmei.ai/songhigh/5162d1f07d4c50078848a510/f634948e364de292.mp3"},"lossless":{"status":false}}
-
-        songDownMetaJson = result;
-    });
-
-    // 解析普通品质下载地址
-    it('should get down low url', async function() {
-      let result = await libsong.lowMp3Url(songDownMetaJson);
-      expect(result).equal(song2LowUrl);
-    });
-
-    // 解析高品质下载地址
-    it('should get down high url', async function() {
-      let result = await libsong.highMp3Url(songDownMetaJson);
-      expect(result).equal(song2HighUrl);
-    });
-  });
+test('authorized album skips explicitly unavailable tracks and reports count', async () => {
+  const warnings = [];
+  const result = await resolve('https://www.zanmei.ai/album/1.html', { cookie: 'session=test' },
+    async url => url.includes('/ajax/') ? json(url.endsWith('abc123') ? { ok: false } : meta) : html(album),
+    message => warnings.push(message));
+  assert.equal(result.files.length, 1);
+  assert.match(warnings[0], /跳过 1 首/);
 });
